@@ -792,6 +792,7 @@ impl Filesystem for Fs {
         _chgtime: Option<SystemTime>,
         _bkuptime: Option<SystemTime>,
         _flags: Option<fuser::BsdFileFlags>,
+        _kill_suid_gid: bool,
         reply: ReplyAttr,
     ) {
         let fs = self.0.clone();
@@ -803,7 +804,14 @@ impl Filesystem for Fs {
         });
     }
 
-    fn open(&self, _req: &Request, ino: INodeNo, flags: OpenFlags, reply: ReplyOpen) {
+    fn open(
+        &self,
+        _req: &Request,
+        ino: INodeNo,
+        flags: OpenFlags,
+        _kill_suid_gid: bool,
+        reply: ReplyOpen,
+    ) {
         let fs = self.0.clone();
         let path = match fs.path(ino) {
             Ok(p) => p,
@@ -842,6 +850,8 @@ impl Filesystem for Fs {
         mode: u32,
         umask: u32,
         flags: i32,
+        _kill_suid_gid: bool,
+        _owner: fuser::Owner,
         reply: ReplyCreate,
     ) {
         let fs = self.0.clone();
@@ -903,6 +913,7 @@ impl Filesystem for Fs {
         name: &OsStr,
         _mode: u32,
         _umask: u32,
+        _owner: fuser::Owner,
         reply: ReplyEntry,
     ) {
         let fs = self.0.clone();
@@ -973,6 +984,7 @@ impl Filesystem for Fs {
         newparent: INodeNo,
         newname: &OsStr,
         flags: RenameFlags,
+        _owner: Option<fuser::Owner>,
         reply: ReplyEmpty,
     ) {
         if flags.intersects(RenameFlags::RENAME_EXCHANGE | RenameFlags::RENAME_WHITEOUT) {
