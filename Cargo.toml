@@ -26,7 +26,7 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg"] }
-dirs = "6"
+dirs = "7"
 fuser = { version = "0.18", default-features = false }
 pipewire = { version = "0.10", features = ["v0_3_50"] }
 # H.264 decoding with the system's Cisco libopenh264, loaded at run time.
