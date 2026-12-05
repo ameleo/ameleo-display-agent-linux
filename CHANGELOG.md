@@ -3,7 +3,10 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/ameleo-display-agent-linux/releases).
 
-## Unreleased
+## 0.2.0 — 2026-12-05
+
+This release follows the Windows agent 0.4.2: protocol 0.4.0, the user's consent before someone
+else views or controls the session, and a sandbox for the client cameras' decoder.
 
 - **Protocol 0.4.0:** the agent moves to zbus 6 and ameleo-display-protocol 0.4.0, as the
   Windows agent did.
