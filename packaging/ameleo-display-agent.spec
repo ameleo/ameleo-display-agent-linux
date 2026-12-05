@@ -6,7 +6,7 @@
 %global debug_package %{nil}
 
 Name:           ameleo-display-agent
-Version:        0.1.0
+Version:        0.2.0
 Release:        1%{?dist}
 Summary:        Guest agent for QEMU -display dbus (ameleo display protocol)
 License:        GPL-3.0-only
@@ -81,5 +81,10 @@ udevadm control --reload >/dev/null 2>&1 || :
 %{_prefix}/lib/cups/backend/ameleo
 
 %changelog
+* Sat Dec 05 2026 Mickael Bourneuf - 0.2.0-1
+- Protocol 0.4.0 (zbus 6); Reset locks the session.
+- The user's consent before someone views or controls the session.
+- The client cameras' decoder in a sandboxed process.
+
 * Sun Nov 15 2026 Mickael Bourneuf - 0.1.0-1
 - First release.
