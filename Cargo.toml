@@ -21,7 +21,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 async-trait = "0.1"
 rustix = { version = "1", features = ["fs", "event", "pipe", "process", "termios", "time"] }
 evdev = "0.13"
-drm = "0.14"
+drm = "0.15"
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
