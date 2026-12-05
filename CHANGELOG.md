@@ -16,6 +16,10 @@ This file lists the changes in each release. The builds are available on the
   notification says who sees or controls the session, with a way to stop it, and a border runs
   around the screens (`fr.ameleo.Agent.Consent1`). The GNOME Shell extension draws the border
   on GNOME, and now accepts GNOME 50.
+- **Camera decoder sandbox:** the H.264 stream of each client camera is decoded in its own
+  child process, which locks itself down before it reads the stream (Landlock, seccomp, no new
+  privileges, resource limits). The agent checks what it sends back, and replaces a decoder
+  that crashes or takes more than 2 seconds for a frame.
 
 ## 0.1.0 — 2026-11-15
 

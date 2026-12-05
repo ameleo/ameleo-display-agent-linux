@@ -11,7 +11,9 @@
 //!
 //! The host's H.264 stream is decoded in the guest by the system's Cisco
 //! OpenH264 library (`libopenh264`, the `openh264` package), loaded at run
-//! time: no codec is built into the agent. Each decoded picture goes to the
+//! time: no codec is built into the agent. The decoding runs in a sandboxed
+//! child process per camera ([`super::decoder`]), since the stream comes
+//! from the client as it is. Each decoded picture goes to the
 //! PipeWire thread, which drives the node at the client's frame rate. When
 //! the decoder lost track (it started on a frame that is not an IDR, or a
 //! frame was dropped), the agent asks for a key frame, at most once a
@@ -29,11 +31,11 @@ use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
 use openh264::OpenH264API;
-use openh264::decoder::{Decoder, DecoderConfig};
-use openh264::formats::YUVSource;
 use pipewire as pw;
 use pw::spa;
 use tokio::sync::{mpsc, oneshot};
+
+use super::decoder::{Decoded, Decoder, i420_size};
 
 /// `(width, height, fps numerator, fps denominator)`, as in `AddCamera`.
 pub type Format = (u32, u32, u32, u32);
@@ -350,39 +352,47 @@ fn decode_thread(
                     let _ = f.write_all(&data);
                 }
                 if st.decoder.is_none() {
-                    let created = load_openh264().and_then(|api| {
-                        Decoder::with_api_config(api, DecoderConfig::new())
-                            .map_err(|e| e.to_string())
-                    });
-                    match created {
+                    match Decoder::new() {
                         Ok(d) => st.decoder = Some(d),
                         Err(e) => {
-                            tracing::warn!(id, "cannot create the H.264 decoder: {e}");
+                            tracing::warn!(id, "cannot start the H.264 decoder: {e:#}");
                             continue;
                         }
                     }
                 }
                 let decoder = st.decoder.as_mut().expect("just created");
-                match decoder.decode(&data) {
-                    Ok(Some(yuv)) => {
-                        let (w, h) = yuv.dimensions();
-                        st.stats.pictures += 1;
-                        st.stats.size = Some((w, h));
-                        let picture = Pw::Picture {
-                            id,
-                            width: w as u32,
-                            height: h as u32,
-                            data: pack_i420(&yuv),
-                        };
-                        if pw_tx.send(picture).is_err() {
-                            return;
-                        }
+                let mut pictures = Vec::new();
+                let res = decoder.decode(&data, |p| pictures.push(p));
+                for (width, height, data) in pictures {
+                    st.stats.pictures += 1;
+                    st.stats.size = Some((width as usize, height as usize));
+                    let picture = Pw::Picture {
+                        id,
+                        width,
+                        height,
+                        data,
+                    };
+                    if pw_tx.send(picture).is_err() {
+                        return;
                     }
-                    Ok(None) => {}
-                    Err(e) => {
-                        tracing::debug!(id, "H.264 decode error: {e}");
+                }
+                match res {
+                    Ok(Decoded::Ok) => {}
+                    Ok(Decoded::NeedKeyFrame) => {
+                        tracing::debug!(id, "H.264 decode error");
                         st.stats.errors += 1;
-                        st.stats.first_error.get_or_insert_with(|| e.to_string());
+                        st.stats
+                            .first_error
+                            .get_or_insert_with(|| "decode error".into());
+                        st.decoder = None;
+                        key_frame(id, st);
+                    }
+                    Err(e) => {
+                        // Killed: it broke the protocol, took too long, or
+                        // crashed. The next frame starts another one.
+                        tracing::warn!(id, "camera decoder dropped: {e:#}");
+                        st.stats.errors += 1;
+                        st.stats.first_error.get_or_insert_with(|| format!("{e:#}"));
                         st.decoder = None;
                         key_frame(id, st);
                     }
@@ -390,31 +400,6 @@ fn decode_thread(
             }
         }
     }
-}
-
-/// The picture as packed I420: Y, then U, then V, without row padding.
-fn pack_i420(yuv: &impl YUVSource) -> Vec<u8> {
-    let (w, h) = yuv.dimensions();
-    let (sy, su, sv) = yuv.strides();
-    let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
-    let mut out = Vec::with_capacity(w * h + 2 * cw * ch);
-    for (plane, stride, pw_, ph) in [
-        (yuv.y(), sy, w, h),
-        (yuv.u(), su, cw, ch),
-        (yuv.v(), sv, cw, ch),
-    ] {
-        for row in 0..ph {
-            let start = row * stride;
-            out.extend_from_slice(&plane[start..start + pw_]);
-        }
-    }
-    out
-}
-
-/// The size of a packed I420 picture.
-fn i420_size(width: u32, height: u32) -> usize {
-    let (w, h) = (width as usize, height as usize);
-    w * h + 2 * w.div_ceil(2) * h.div_ceil(2)
 }
 
 /// The index of the client format an app chose.
@@ -1176,47 +1161,6 @@ mod tests {
         // Same size at another rate: the first one of that size.
         assert_eq!(chosen(&f, 1280, 720, 60, 1), Some(0));
         assert_eq!(chosen(&f, 320, 240, 30, 1), None);
-    }
-
-    struct Fake {
-        dims: (usize, usize),
-        y: Vec<u8>,
-        u: Vec<u8>,
-        v: Vec<u8>,
-        strides: (usize, usize, usize),
-    }
-
-    impl YUVSource for Fake {
-        fn dimensions(&self) -> (usize, usize) {
-            self.dims
-        }
-        fn strides(&self) -> (usize, usize, usize) {
-            self.strides
-        }
-        fn y(&self) -> &[u8] {
-            &self.y
-        }
-        fn u(&self) -> &[u8] {
-            &self.u
-        }
-        fn v(&self) -> &[u8] {
-            &self.v
-        }
-    }
-
-    #[test]
-    fn i420_without_padding() {
-        // 4x2 picture, rows padded to 8 (luma) and 4 (chroma).
-        let f = Fake {
-            dims: (4, 2),
-            y: vec![1, 2, 3, 4, 0, 0, 0, 0, 5, 6, 7, 8, 0, 0, 0, 0],
-            u: vec![9, 10, 0, 0],
-            v: vec![11, 12, 0, 0],
-            strides: (8, 4, 4),
-        };
-        let out = pack_i420(&f);
-        assert_eq!(out, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-        assert_eq!(out.len(), i420_size(4, 2));
     }
 
     #[test]

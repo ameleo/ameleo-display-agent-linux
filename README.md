@@ -225,6 +225,15 @@ PipeWire or the camera portal list it, such as Firefox, Chromium, OBS and GNOME 
   has not taken the last picture, a newer one replaces it instead of piling up. When the decoder lost track (a stream that does not start on
   an IDR, or a frame dropped because the decoder is behind), the agent sends `KeyFrameNeeded`,
   at most once a second.
+* **The decoder's sandbox.** The stream comes from the client as it is, so the decoder does not
+  run in the session agent. Each camera has its own decoder process,
+  `ameleo-display-agent camera-decoder`, which loads OpenH264 and then locks itself down
+  before it reads any frame. It cannot reach any file or the network (Landlock), it may only
+  make the system calls of memory, of its pipes and of time (seccomp), it cannot gain
+  privileges, and it is limited to 1 GiB of memory and no new process. It dies with the agent.
+  The agent checks the size of each picture before reading it, and kills a decoder that breaks
+  the protocol or takes more than 2 seconds for a frame. The next frame starts a new decoder,
+  from the next key frame.
 * **Sessions.** The cameras are in the session of the user in front of the screen. When another
   user's session becomes active, they move to it, and the host is told that they stopped.
 * **Apps that use V4L2 directly.** Apps that open `/dev/video*` themselves do not see PipeWire

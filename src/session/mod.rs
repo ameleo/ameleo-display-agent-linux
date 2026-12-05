@@ -8,6 +8,7 @@
 pub(crate) mod camera;
 mod clipboard;
 mod consent;
+pub(crate) mod decoder;
 mod drives;
 mod effects;
 pub(crate) mod filelist;

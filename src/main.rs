@@ -7,12 +7,15 @@
 //! ameleo-display-agent daemon    system daemon (root): the port, the pointer
 //! ameleo-display-agent session   session agent (the user): clipboard, files, effects
 //! ameleo-display-agent cups-backend ...   the CUPS backend of the client printers
+//! ameleo-display-agent camera-decoder     a client camera's H.264 decoder, sandboxed,
+//!                                         started by the session agent
 //! ```
 
 mod channel;
 mod cups_backend;
 mod daemon;
 mod ipc;
+mod sandbox;
 mod session;
 
 fn init_logging() {
@@ -41,6 +44,15 @@ fn main() -> anyhow::Result<()> {
             .enable_all()
             .build()?;
         std::process::exit(rt.block_on(cups_backend::run(&args)));
+    }
+    if arg == "camera-decoder" {
+        // Single threaded, before anything else: it locks itself down.
+        init_logging();
+        if let Err(e) = session::decoder::run_child() {
+            tracing::error!("camera decoder: {e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
     }
     let role = match arg.as_str() {
         "daemon" | "session" => arg,
