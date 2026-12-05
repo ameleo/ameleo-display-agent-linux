@@ -56,6 +56,7 @@ impl AgentIface {
             iface::DRIVE,
             iface::PRINTER,
             iface::FILE_TRANSFER,
+            iface::CONSENT,
         ]
         .into_iter()
         .map(String::from)
@@ -593,5 +594,20 @@ impl PrinterIface {
     /// dialogs have no place for it.
     fn document_properties_done(&self, request_id: u32, _print_ticket: &str, cancelled: bool) {
         tracing::debug!(request_id, cancelled, "DocumentPropertiesDone");
+    }
+}
+
+pub struct ConsentIface(pub Arc<Shared>);
+
+/// The user's consent before someone views or controls the session: see
+/// [`super::consent`].
+#[zbus::interface(name = "fr.ameleo.Agent.Consent1")]
+impl ConsentIface {
+    fn ask(&self, id: u32, kind: u32, who: String) -> Result<()> {
+        super::consent::ask(&self.0, id, kind, who)
+    }
+
+    fn end(&self, id: u32) {
+        super::consent::end(&self.0, id);
     }
 }

@@ -5,6 +5,7 @@
 //! agent of the user in front of the screen.
 
 mod agents;
+mod consent;
 mod host;
 mod logind;
 mod mouse;
@@ -27,8 +28,8 @@ use crate::channel::port::{Port, PortEvent};
 use crate::channel::transport;
 use agents::Agent;
 use host::{
-    AgentIface, CameraIface, ClipboardIface, DisplayIface, DriveIface, FileClipboardIface,
-    FileTransferIface, MouseIface, PrinterIface,
+    AgentIface, CameraIface, ClipboardIface, ConsentIface, DisplayIface, DriveIface,
+    FileClipboardIface, FileTransferIface, MouseIface, PrinterIface,
 };
 use mouse::MouseHandle;
 
@@ -158,6 +159,8 @@ pub struct Shared {
     transfers: Mutex<HashMap<u32, Transfer>>,
     next_transfer: AtomicU32,
     clip: mpsc::UnboundedSender<ClipCmd>,
+    /// The user's consents to remote viewing or control.
+    consents: consent::Consents,
 }
 
 impl Shared {
@@ -187,6 +190,7 @@ impl Shared {
             transfers: Mutex::new(HashMap::new()),
             next_transfer: AtomicU32::new(0),
             clip,
+            consents: consent::Consents::new(),
         });
         (shared, clip_rx)
     }
@@ -220,6 +224,7 @@ impl Shared {
     /// Drops the host session's state at once; the session agents drop
     /// theirs in the background (see [`Self::reset_agents`]).
     pub fn reset(self: &Arc<Self>) {
+        consent::stop_all(self, false);
         self.clear();
         let this = self.clone();
         tokio::spawn(async move { this.reset_agents().await });
@@ -258,6 +263,7 @@ impl Shared {
     /// the call returns, so no later host call meets the old state, and the
     /// user's session is locked.
     pub async fn reset_client(&self) {
+        consent::stop_all(self, true);
         self.clear();
         self.reset_agents().await;
         // Locked again even if it seems locked: a stale state must not
@@ -293,6 +299,8 @@ impl Shared {
             }
             std::mem::replace(&mut *current, new.clone())
         };
+        // The consents belong to the user who gave them.
+        consent::stop_all(self, true);
         tracing::info!(
             old = old.as_ref().map(|a| a.id),
             new = new.as_ref().map(|a| a.id),
@@ -623,6 +631,9 @@ pub async fn run() -> Result<()> {
                 *shared.active.lock().unwrap() = active;
                 if shared.locked.swap(locked, Ordering::Relaxed) != locked {
                     tracing::info!(locked, "session lock state");
+                    if locked {
+                        consent::stop_all(&shared, true);
+                    }
                     let shared = shared.clone();
                     tokio::spawn(async move { shared.emit_locked().await });
                 }
@@ -652,7 +663,8 @@ async fn build(split: transport::Split, shared: Arc<Shared>) -> zbus::Result<Con
         .serve_at(AGENT_PATH, DriveIface(shared.clone()))
         .serve_at(AGENT_PATH, PrinterIface(shared.clone()))
         .serve_at(AGENT_PATH, DisplayIface(shared.clone()))
-        .serve_at(AGENT_PATH, FileTransferIface(shared))
+        .serve_at(AGENT_PATH, FileTransferIface(shared.clone()))
+        .serve_at(AGENT_PATH, ConsentIface(shared))
         .build()
         .await
 }
@@ -1119,6 +1131,167 @@ mod tests {
         }
         assert_eq!(count, 3);
         assert!(tokio::time::timeout(wait, grabbed.next()).await.is_ok());
+    }
+
+    type Log = Arc<Mutex<Vec<String>>>;
+
+    struct FakeHostConsent(Log);
+
+    #[zbus::interface(name = "fr.ameleo.Host.Consent1")]
+    impl FakeHostConsent {
+        fn answered(&self, id: u32, granted: bool) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("answered {id} {granted}"));
+        }
+        fn stopped(&self, id: u32) {
+            self.0.lock().unwrap().push(format!("stopped {id}"));
+        }
+    }
+
+    struct FakeSessionConsent(Log);
+
+    #[zbus::interface(name = "fr.ameleo.DisplayAgent.Consent1")]
+    impl FakeSessionConsent {
+        fn ask(&self, id: u32, kind: u32, who: String, timeout_secs: u32) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(format!("ask {id} {kind} {who} {timeout_secs}"));
+        }
+        fn withdraw(&self, id: u32) {
+            self.0.lock().unwrap().push(format!("withdraw {id}"));
+        }
+        fn show(&self, granted: Vec<(u32, u32, String)>) {
+            self.0.lock().unwrap().push(format!("show {granted:?}"));
+        }
+    }
+
+    /// Waits until `log` holds `line`, and empties it.
+    async fn expect(log: &Log, line: &str) {
+        for _ in 0..200 {
+            {
+                let mut l = log.lock().unwrap();
+                if l.iter().any(|x| x == line) {
+                    l.clear();
+                    return;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{line:?} not in {:?}", log.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn consent() {
+        let (shared, clip_rx) = Shared::new(MouseHandle::detached(), None);
+        tokio::spawn(clip_forwarder(shared.clone(), clip_rx));
+        let host = host_client(shared.clone()).await;
+        let host_log = Log::default();
+        host.object_server()
+            .at(proto::HOST_PATH, FakeHostConsent(host_log.clone()))
+            .await
+            .unwrap();
+        let consent = proto::ConsentProxy::builder(&host)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .unwrap();
+
+        // Locked, no agent: refused at once. An unknown kind is an error.
+        consent.ask(1, proto::consent::VIEW, "Alice").await.unwrap();
+        expect(&host_log, "answered 1 false").await;
+        let err = consent.ask(9, 7, "Alice").await.unwrap_err();
+        assert!(err.to_string().contains("InvalidArgument"), "{err}");
+
+        // The user's session agent.
+        *shared.active.lock().unwrap() = logind::Active {
+            id: "1".into(),
+            uid: Some(rustix::process::getuid().as_raw()),
+            locked: false,
+            user: true,
+        };
+        shared.locked.store(false, Ordering::Relaxed);
+        let agent_log = Log::default();
+        let (a, b) = tokio::net::UnixStream::pair().unwrap();
+        tokio::spawn(agents::serve(shared.clone(), 1, a));
+        let agent_conn = zbus::connection::Builder::unix_stream(b.into_std().unwrap())
+            .p2p()
+            .serve_at(
+                crate::ipc::SESSION_PATH,
+                FakeSessionConsent(agent_log.clone()),
+            )
+            .build()
+            .await
+            .unwrap();
+        let daemon = crate::ipc::DaemonProxy::builder(&agent_conn)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .unwrap();
+        for _ in 0..100 {
+            if shared.current().is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        // Asked of the user; a second request meanwhile is refused.
+        consent
+            .ask(2, proto::consent::VIEW, "Al\nice")
+            .await
+            .unwrap();
+        expect(&agent_log, "ask 2 1 Alice 30").await;
+        consent.ask(3, proto::consent::VIEW, "Bob").await.unwrap();
+        expect(&host_log, "answered 3 false").await;
+        // An answer to another request counts for nothing.
+        daemon.consent_answer(3, true).await.unwrap();
+        daemon.consent_answer(2, true).await.unwrap();
+        expect(&host_log, "answered 2 true").await;
+        expect(&agent_log, r#"show [(2, 1, "Alice")]"#).await;
+
+        // Control, then taken back: the view stays.
+        consent
+            .ask(4, proto::consent::CONTROL, "Alice")
+            .await
+            .unwrap();
+        expect(&agent_log, "ask 4 2 Alice 30").await;
+        daemon.consent_answer(4, true).await.unwrap();
+        expect(&agent_log, r#"show [(2, 1, "Alice"), (4, 2, "Alice")]"#).await;
+        daemon.consent_stop(true).await.unwrap();
+        expect(&host_log, "stopped 4").await;
+        expect(&agent_log, r#"show [(2, 1, "Alice")]"#).await;
+
+        // Ended by the host: nothing told back.
+        consent.end(2).await.unwrap();
+        expect(&agent_log, "show []").await;
+
+        // A request withdrawn by the host.
+        consent.ask(5, proto::consent::VIEW, "Bob").await.unwrap();
+        expect(&agent_log, "ask 5 1 Bob 30").await;
+        consent.end(5).await.unwrap();
+        expect(&agent_log, "withdraw 5").await;
+        daemon.consent_answer(5, true).await.unwrap();
+
+        // The client goes away: every consent stops.
+        consent.ask(6, proto::consent::VIEW, "Bob").await.unwrap();
+        expect(&agent_log, "ask 6 1 Bob 30").await;
+        daemon.consent_answer(6, true).await.unwrap();
+        expect(&host_log, "answered 6 true").await;
+        proto::AgentProxy::builder(&host)
+            .cache_properties(zbus::proxy::CacheProperties::No)
+            .build()
+            .await
+            .unwrap()
+            .reset()
+            .await
+            .unwrap();
+        expect(&host_log, "stopped 6").await;
+        assert!(
+            !host_log.lock().unwrap().iter().any(|l| l.contains(" 5 ")),
+            "withdrawn request answered"
+        );
     }
 
     /// The real session agent on this desktop: `cargo build && cargo test -- --ignored`

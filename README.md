@@ -4,7 +4,7 @@ A Linux guest agent for QEMU `-display dbus`, written in Rust. It replaces spice
 host and the agent talk over one virtio-serial port, with a peer-to-peer D-Bus session on it
 and one versioned D-Bus interface per feature, as defined by
 [ameleo-display-protocol](https://github.com/ameleo/ameleo-display-protocol). The Windows
-agent is [ameleo-display-agent-windows](https://github.com/ameleo/ameleo-display-agent-windows).
+agent is [ameleo-display-agent-win](https://github.com/ameleo/ameleo-display-agent-win).
 
 ## QEMU setup
 
@@ -37,11 +37,11 @@ The modules of `src`, by feature:
 | `main`, `ipc` | The entry point, and the private D-Bus interfaces between the daemon and the session agents |
 | `channel/` | The virtio-serial port and the D-Bus sessions on it |
 | `daemon/` | The host's interfaces, the uinput pointer, logind and the session agents |
-| `session/` | The clipboard (Wayland or GNOME Shell), the file clipboard, the client cameras (PipeWire), the client drives (FUSE), the monitors, file transfer and desktop effects |
+| `session/` | The clipboard (Wayland or GNOME Shell), the file clipboard, the client cameras (PipeWire), the client drives (FUSE), the monitors, file transfer, desktop effects and the user's consent (notifications, border) |
 | `cups_backend` | The `ameleo` CUPS backend, which hands the client printers' jobs to the daemon |
 
 `gnome-shell-extension/` holds the GNOME Shell extension that gives the clipboard to the agent
-on GNOME, and `packaging/` the systemd units, the udev rule and the CUPS backend.
+on GNOME and draws the consent border there, and `packaging/` the systemd units, the udev rule and the CUPS backend.
 
 ## Building
 
@@ -317,6 +317,26 @@ setting.
 | Wallpaper | `org.gnome.desktop.background picture-options 'none'` | The `org.kde.color` wallpaper plugin, through a Plasma script |
 | Font smoothing | `org.gnome.desktop.interface font-antialiasing 'none'` | `XftAntialias=false` in `kdeglobals` |
 | Animations | `org.gnome.desktop.interface enable-animations false` | `AnimationDurationFactor=0` in `kdeglobals` |
+
+### Consent
+
+Before someone else watches the session or takes control of it (shadowing, remote assistance),
+the host asks the user in front of the screen (`fr.ameleo.Agent.Consent1`). The daemon decides;
+the session agent of that user only shows the request and tells the answer.
+
+* **The request.** A critical notification of the desktop with Refuse and Accept, which stays
+  until it is answered. Anything but Accept refuses it: closing it, clicking its text, or 30
+  seconds without an answer. Accept does nothing for a second after the request appears, so
+  that a click meant for something else does not answer it: the request then shows again.
+* **Refused at once.** A request is refused without being shown while the session is locked,
+  the login screen shows, no session agent runs for the user, or another request is shown.
+* **While it lasts.** A resident notification says who sees or controls the session, with Stop
+  (and Take control back under control); closed, it comes back. A border runs around every
+  screen: orange under control, blue when the screen is only seen. On Plasma and the wlroots
+  compositors it is drawn with the layer shell; on GNOME, by the Shell extension.
+* **When it stops.** Every consent stops, and the host hears it, when the session locks, the
+  user in front of the screen changes, or the client goes away (`Agent1.Reset`). A new D-Bus
+  session drops them without a call, as the host does.
 
 ## Comparison with spice-vdagent
 

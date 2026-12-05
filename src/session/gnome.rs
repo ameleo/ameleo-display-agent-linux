@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-//! The GNOME clipboard, through the agent's GNOME Shell extension
+//! The GNOME clipboard and the consent border, through the agent's GNOME
+//! Shell extension
 //! (`gnome-shell-extension/`): Mutter has no data control protocol, the
 //! Shell has the clipboard. The extension serves
 //! `fr.ameleo.DisplayAgent.Shell1` on the Shell's connection to the session
@@ -28,6 +29,9 @@ pub trait Shell {
     fn set_content(&self, mime: &str, data: Vec<u8>) -> zbus::Result<()>;
     /// Empties the clipboard if the selection is still the agent's.
     fn clear(&self) -> zbus::Result<()>;
+    /// Draws a border of `color` (`0xAARRGGBB`) around the screens, or
+    /// removes it (0).
+    fn set_border(&self, color: u32) -> zbus::Result<()>;
     /// The selection changed: its types; `ours` when the agent set it.
     #[zbus(signal)]
     fn owner_changed(&self, mimes: Vec<String>, ours: bool) -> zbus::Result<()>;
@@ -55,6 +59,12 @@ impl Handle {
 
     pub async fn clear(&self) {
         let _ = self.shell.clear().await;
+    }
+
+    pub async fn border(&self, color: Option<u32>) {
+        if let Err(e) = self.shell.set_border(color.unwrap_or(0)).await {
+            tracing::warn!("the GNOME Shell extension does not draw the border: {e}");
+        }
     }
 }
 

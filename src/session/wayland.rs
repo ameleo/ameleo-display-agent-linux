@@ -10,6 +10,11 @@
 //!   GNOME the clipboard goes through the Shell extension
 //!   ([`super::gnome`]).
 //!
+//! * the border around the screens while someone else sees or controls the
+//!   session ([`super::consent`]): overlay surfaces of the layer shell
+//!   (`wlr-layer-shell-unstable-v1`), which KWin and the wlroots compositors
+//!   offer. Mutter has none: on GNOME the Shell extension draws it.
+//!
 //! The selection we set carries [`MARKER`], so that the agent does not take
 //! its own selection for a guest copy.
 
@@ -21,9 +26,13 @@ use std::sync::mpsc;
 use rustix::event::{PollFd, PollFlags, poll};
 use tokio::sync::{mpsc as tmpsc, oneshot};
 use wayland_client::backend::ObjectId;
-use wayland_client::protocol::{wl_output, wl_registry, wl_seat};
+use wayland_client::protocol::{
+    wl_buffer, wl_compositor, wl_output, wl_region, wl_registry, wl_seat, wl_shm, wl_shm_pool,
+    wl_surface,
+};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 use crate::ipc::Head;
 
@@ -31,6 +40,8 @@ use crate::ipc::Head;
 pub const MARKER: &str = "application/x-ameleo-display-agent";
 /// Largest guest clipboard read.
 const MAX_READ: usize = 256 * 1024 * 1024;
+/// The width of the border around the screens, in logical pixels.
+const BORDER: u32 = 3;
 
 /// What the Wayland thread reports.
 pub enum Event {
@@ -52,6 +63,8 @@ enum Cmd {
         mime: String,
         reply: oneshot::Sender<Result<Vec<u8>, String>>,
     },
+    /// The border around the screens, in this color (`0xAARRGGBB`), or none.
+    Border(Option<u32>),
 }
 
 #[derive(Clone)]
@@ -60,6 +73,8 @@ pub struct Handle {
     wake: std::sync::Arc<OwnedFd>,
     /// A data control protocol is there: the clipboard works.
     pub clipboard: bool,
+    /// The layer shell is there: the border can be drawn.
+    pub layer_shell: bool,
 }
 
 impl Handle {
@@ -71,6 +86,10 @@ impl Handle {
 
     pub fn offer(&self, mimes: Option<Vec<String>>) {
         self.send(Cmd::Offer(mimes));
+    }
+
+    pub fn border(&self, color: Option<u32>) {
+        self.send(Cmd::Border(color));
     }
 
     pub async fn read(&self, mime: &str) -> Result<Vec<u8>, String> {
@@ -99,6 +118,8 @@ pub fn spawn(events: tmpsc::UnboundedSender<Event>) -> anyhow::Result<Handle> {
     queue.roundtrip(&mut state)?;
     queue.roundtrip(&mut state)?;
     let clipboard = state.device.is_some();
+    let layer_shell =
+        state.layer_shell.is_some() && state.compositor.is_some() && state.shm.is_some();
     match &state.device {
         Some(Device::Ext(_)) => tracing::info!("clipboard: ext-data-control-v1"),
         Some(Device::Wlr(_)) => tracing::info!("clipboard: wlr-data-control-unstable-v1"),
@@ -123,6 +144,7 @@ pub fn spawn(events: tmpsc::UnboundedSender<Event>) -> anyhow::Result<Handle> {
         tx,
         wake: std::sync::Arc::new(wake_tx),
         clipboard,
+        layer_shell,
     })
 }
 
@@ -404,6 +426,72 @@ struct State {
     selection: Option<(Offer, Vec<String>)>,
     /// Our selection.
     source: Option<Source>,
+    compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
+    layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    /// The border color, while it is shown.
+    border: Option<u32>,
+    /// Its edges, by id.
+    edges: HashMap<u32, Edge>,
+    next_edge: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Side {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+/// One edge of the border, on one output.
+struct Edge {
+    surface: wl_surface::WlSurface,
+    layer: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    buffer: Option<wl_buffer::WlBuffer>,
+}
+
+impl Edge {
+    fn destroy(self) {
+        self.layer.destroy();
+        self.surface.destroy();
+        if let Some(b) = self.buffer {
+            b.destroy();
+        }
+    }
+}
+
+/// A buffer of `width` x `height` pixels of `color`.
+fn solid_buffer(
+    shm: &wl_shm::WlShm,
+    width: u32,
+    height: u32,
+    color: u32,
+    qh: &QueueHandle<State>,
+) -> std::io::Result<wl_buffer::WlBuffer> {
+    use std::io::Write;
+    let size = width as usize * height as usize * 4;
+    let fd = rustix::fs::memfd_create("ameleo-border", rustix::fs::MemfdFlags::CLOEXEC)?;
+    let mut file = std::fs::File::from(fd);
+    let pixel = color.to_le_bytes(); // ARGB8888 is little endian
+    let row: Vec<u8> = pixel.repeat(width as usize);
+    let mut data = Vec::with_capacity(size);
+    for _ in 0..height {
+        data.extend_from_slice(&row);
+    }
+    file.write_all(&data)?;
+    let pool = shm.create_pool(file.as_fd(), size as i32, qh, ());
+    let buffer = pool.create_buffer(
+        0,
+        width as i32,
+        height as i32,
+        width as i32 * 4,
+        wl_shm::Format::Argb8888,
+        qh,
+        (),
+    );
+    pool.destroy();
+    Ok(buffer)
 }
 
 impl State {
@@ -439,12 +527,74 @@ impl State {
         self.outputs.iter_mut().find(|o| o.global == global)
     }
 
-    fn layout_changed(&mut self) {
+    /// Tells the new layout, if it changed; true then.
+    fn layout_changed(&mut self) -> bool {
         let mut heads: Vec<Head> = self.outputs.iter().filter_map(Output::to_head).collect();
         heads.sort();
-        if heads != self.layout {
-            self.layout = heads.clone();
-            self.send(Event::Layout(heads));
+        if heads == self.layout {
+            return false;
+        }
+        self.layout = heads.clone();
+        self.send(Event::Layout(heads));
+        true
+    }
+
+    /// The outputs changed: the border goes around the new ones too.
+    fn outputs_changed(&mut self, qh: &QueueHandle<Self>) {
+        if self.layout_changed() && self.border.is_some() {
+            self.draw_border(qh);
+        }
+    }
+
+    /// Draws the border around every output again, or removes it.
+    fn draw_border(&mut self, qh: &QueueHandle<Self>) {
+        for (_, edge) in self.edges.drain() {
+            edge.destroy();
+        }
+        let (Some(color), Some(compositor), Some(shell)) =
+            (self.border, &self.compositor, &self.layer_shell)
+        else {
+            return;
+        };
+        use zwlr_layer_surface_v1::{Anchor, KeyboardInteractivity};
+        for output in self.outputs.iter().filter_map(|o| o.wl.as_ref()) {
+            for side in [Side::Top, Side::Bottom, Side::Left, Side::Right] {
+                let surface = compositor.create_surface(qh, ());
+                // Clicks go through to what is under it.
+                let region = compositor.create_region(qh, ());
+                surface.set_input_region(Some(&region));
+                region.destroy();
+                let id = self.next_edge;
+                self.next_edge = self.next_edge.wrapping_add(1);
+                let layer = shell.get_layer_surface(
+                    &surface,
+                    Some(output),
+                    zwlr_layer_shell_v1::Layer::Overlay,
+                    "ameleo-consent-border".into(),
+                    qh,
+                    (id, color),
+                );
+                let (anchor, size) = match side {
+                    Side::Top => (Anchor::Top | Anchor::Left | Anchor::Right, (0, BORDER)),
+                    Side::Bottom => (Anchor::Bottom | Anchor::Left | Anchor::Right, (0, BORDER)),
+                    Side::Left => (Anchor::Left | Anchor::Top | Anchor::Bottom, (BORDER, 0)),
+                    Side::Right => (Anchor::Right | Anchor::Top | Anchor::Bottom, (BORDER, 0)),
+                };
+                layer.set_anchor(anchor);
+                layer.set_size(size.0, size.1);
+                // Over the panels, to the very edge of the screen.
+                layer.set_exclusive_zone(-1);
+                layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+                surface.commit();
+                self.edges.insert(
+                    id,
+                    Edge {
+                        surface,
+                        layer,
+                        buffer: None,
+                    },
+                );
+            }
         }
     }
 
@@ -540,6 +690,12 @@ impl State {
                     let _ = reply.send(res);
                 });
             }
+            Cmd::Border(color) => {
+                if color != self.border {
+                    self.border = color;
+                    self.draw_border(qh);
+                }
+            }
         }
     }
 }
@@ -576,6 +732,15 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     let i = state.outputs.len() - 1;
                     state.bind_xdg(i, qh);
                 }
+                "wl_compositor" => {
+                    state.compositor = Some(registry.bind(name, version.min(4), qh, ()));
+                }
+                "wl_shm" => {
+                    state.shm = Some(registry.bind(name, 1, qh, ()));
+                }
+                "zwlr_layer_shell_v1" => {
+                    state.layer_shell = Some(registry.bind(name, version.min(3), qh, ()));
+                }
                 "zxdg_output_manager_v1" => {
                     state.xdg_manager = Some(registry.bind(name, version.min(3), qh, ()));
                 }
@@ -598,7 +763,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     if let Some(wl) = o.wl {
                         wl.release();
                     }
-                    state.layout_changed();
+                    state.outputs_changed(qh);
                 }
             }
             _ => {}
@@ -625,7 +790,7 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
         event: wl_output::Event,
         global: &u32,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         let Some(o) = state.output(*global) else {
             return;
@@ -659,7 +824,7 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
             }
             wl_output::Event::Scale { factor } => o.scale = factor,
             wl_output::Event::Name { name } => o.name = Some(name),
-            wl_output::Event::Done => state.layout_changed(),
+            wl_output::Event::Done => state.outputs_changed(qh),
             _ => {}
         }
     }
@@ -684,7 +849,7 @@ impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for State {
         event: zxdg_output_v1::Event,
         global: &u32,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
     ) {
         let Some(o) = state.output(*global) else {
             return;
@@ -707,12 +872,82 @@ impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for State {
             }
             // Version 3 sends wl_output.done instead.
             zxdg_output_v1::Event::Done => {
-                state.layout_changed();
+                state.outputs_changed(qh);
                 return;
             }
             _ => return,
         }
         o.logical = Some(l);
+    }
+}
+
+/// Objects whose events say nothing the agent needs.
+macro_rules! no_events {
+    ($($t:ty),* $(,)?) => {$(
+        impl Dispatch<$t, ()> for State {
+            fn event(
+                _: &mut Self,
+                _: &$t,
+                _: <$t as Proxy>::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+            }
+        }
+    )*};
+}
+
+no_events!(
+    wl_compositor::WlCompositor,
+    wl_surface::WlSurface,
+    wl_region::WlRegion,
+    wl_shm::WlShm,
+    wl_shm_pool::WlShmPool,
+    wl_buffer::WlBuffer,
+    zwlr_layer_shell_v1::ZwlrLayerShellV1,
+);
+
+/// An edge of the border: its id and color.
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, (u32, u32)> for State {
+    fn event(
+        state: &mut Self,
+        layer: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        &(id, color): &(u32, u32),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwlr_layer_surface_v1::Event::Configure {
+                serial,
+                width,
+                height,
+            } => {
+                layer.ack_configure(serial);
+                let (Some(edge), Some(shm)) = (state.edges.get_mut(&id), &state.shm) else {
+                    return;
+                };
+                let (w, h) = (width.max(1), height.max(1));
+                match solid_buffer(shm, w, h, color, qh) {
+                    Ok(buffer) => {
+                        edge.surface.attach(Some(&buffer), 0, 0);
+                        edge.surface.damage_buffer(0, 0, w as i32, h as i32);
+                        edge.surface.commit();
+                        if let Some(old) = edge.buffer.replace(buffer) {
+                            old.destroy();
+                        }
+                    }
+                    Err(e) => tracing::warn!("cannot draw the border: {e}"),
+                }
+            }
+            zwlr_layer_surface_v1::Event::Closed => {
+                if let Some(edge) = state.edges.remove(&id) {
+                    edge.destroy();
+                }
+            }
+            _ => {}
+        }
     }
 }
 

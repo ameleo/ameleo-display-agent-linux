@@ -14,7 +14,9 @@ use zbus::Connection;
 use zbus::proxy::CacheProperties;
 
 use super::{CALL_TIMEOUT, CameraSignal, Effects, Shared};
-use crate::ipc::{DAEMON_PATH, Head, SessionCameraProxy, SessionDriveProxy, SessionProxy};
+use crate::ipc::{
+    DAEMON_PATH, Head, SessionCameraProxy, SessionConsentProxy, SessionDriveProxy, SessionProxy,
+};
 
 pub struct Agent {
     pub id: u64,
@@ -38,6 +40,17 @@ impl Agent {
             .build()
             .await
             .expect("static proxy parameters")
+    }
+
+    pub async fn consent(&self) -> zbus::Result<SessionConsentProxy<'static>> {
+        let conn = self
+            .conn
+            .get()
+            .expect("agent registered after its connection");
+        SessionConsentProxy::builder(conn)
+            .cache_properties(CacheProperties::No)
+            .build()
+            .await
     }
 
     pub fn camera(&self) -> &SessionCameraProxy<'static> {
@@ -309,6 +322,14 @@ impl DaemonIface {
             }
         }
         res.map_err(|e| Error::NoData(e.to_string()))
+    }
+
+    fn consent_answer(&self, id: u32, granted: bool) {
+        super::consent::answered(&self.shared, self.agent.id, id, granted);
+    }
+
+    fn consent_stop(&self, control_only: bool) {
+        super::consent::stop(&self.shared, self.agent.id, control_only);
     }
 }
 

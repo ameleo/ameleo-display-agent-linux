@@ -158,6 +158,29 @@ pub trait Daemon {
         serial: u32,
         mimes: Vec<String>,
     ) -> zbus::Result<(String, Vec<u8>)>;
+    /// The user answered consent request `id` ([`SessionConsent`]).
+    fn consent_answer(&self, id: u32, granted: bool) -> zbus::Result<()>;
+    /// The user stopped every consent granted, or the control ones.
+    fn consent_stop(&self, control_only: bool) -> zbus::Result<()>;
+}
+
+/// The consent requests and the consents granted, as the session agent
+/// shows them, on [`SESSION_PATH`]. The daemon decides (expiry, locks); the
+/// agent only shows and tells the user's answers (`Daemon1.ConsentAnswer`,
+/// `Daemon1.ConsentStop`). `kind` is a `proto::consent` kind.
+#[zbus::proxy(
+    interface = "fr.ameleo.DisplayAgent.Consent1",
+    default_service = "fr.ameleo.DisplayAgent.Session",
+    default_path = "/fr/ameleo/DisplayAgent/Session"
+)]
+pub trait SessionConsent {
+    /// Asks the user whether `who` may do `kind`; the daemon refuses it
+    /// after `timeout_secs`.
+    fn ask(&self, id: u32, kind: u32, who: &str, timeout_secs: u32) -> zbus::Result<()>;
+    /// Request `id` is no longer to be answered.
+    fn withdraw(&self, id: u32) -> zbus::Result<()>;
+    /// The consents granted now, `(id, kind, who)`: none ends the display.
+    fn show(&self, granted: Vec<(u32, u32, String)>) -> zbus::Result<()>;
 }
 
 /// The client cameras of the session agent, on [`SESSION_PATH`]. Its own

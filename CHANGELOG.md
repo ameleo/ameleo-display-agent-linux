@@ -11,6 +11,11 @@ This file lists the changes in each release. The builds are available on the
   session's state, and it locks the user's session even if it already seemed locked, so that a
   stale state never leaves the session open behind a client that went away. `Agent1` calls are
   handled one at a time, so no call overtakes a reset.
+- **Consent:** before someone else watches the session or takes control of it, the user in front
+  of the screen is asked, with a notification that defaults to no; while it lasts, a
+  notification says who sees or controls the session, with a way to stop it, and a border runs
+  around the screens (`fr.ameleo.Agent.Consent1`). The GNOME Shell extension draws the border
+  on GNOME, and now accepts GNOME 50.
 
 ## 0.1.0 — 2026-11-15
 

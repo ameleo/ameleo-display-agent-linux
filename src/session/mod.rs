@@ -7,6 +7,7 @@
 
 pub(crate) mod camera;
 mod clipboard;
+mod consent;
 mod drives;
 mod effects;
 pub(crate) mod filelist;
@@ -651,14 +652,28 @@ pub async fn run() -> Result<()> {
     }
     let (events_tx, mut events) = mpsc::unbounded_channel();
     let wl = wayland::spawn(events_tx.clone())?;
+    let gnome = if is_gnome() {
+        Some(gnome::connect(events_tx.clone()).await?)
+    } else {
+        None
+    };
+    let border = if wl.layer_shell {
+        consent::Border::Wayland(wl.clone())
+    } else if let Some(g) = &gnome {
+        consent::Border::Gnome(g.clone())
+    } else {
+        tracing::warn!("no border around the screens: the compositor has no layer shell");
+        consent::Border::None
+    };
     let clip = if wl.clipboard {
         Clip::Wayland(wl)
-    } else if is_gnome() {
-        Clip::Gnome(gnome::connect(events_tx.clone()).await?)
+    } else if let Some(g) = gnome {
+        Clip::Gnome(g)
     } else {
         tracing::warn!("no clipboard: the compositor has no data control protocol");
         Clip::None
     };
+    let (consent_tx, consent_rx) = mpsc::unbounded_channel();
     let state = Arc::new(State::new(clip, None));
     let (camera_tx, mut camera_events) = mpsc::unbounded_channel();
     match camera::Cameras::spawn(camera_tx) {
@@ -677,6 +692,7 @@ pub async fn run() -> Result<()> {
             .serve_at(SESSION_PATH, SessionIface(state.clone()))
             .serve_at(SESSION_PATH, CameraIface(state.clone()))
             .serve_at(SESSION_PATH, DriveIface(state.clone()))
+            .serve_at(SESSION_PATH, consent::ConsentIface(consent_tx))
             .build()
             .await?;
     let daemon = DaemonProxy::builder(&conn)
@@ -685,6 +701,7 @@ pub async fn run() -> Result<()> {
         .await?;
     let _ = state.daemon.set(daemon.clone());
     tracing::info!("connected to the daemon");
+    tokio::spawn(consent::run(consent_rx, daemon.clone(), border));
     mount_host_files(&state, daemon);
 
     let mut streams = CameraStreams::default();

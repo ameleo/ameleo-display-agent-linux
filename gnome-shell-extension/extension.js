@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //
-// The clipboard for ameleo-display-agent on GNOME.
+// The clipboard for ameleo-display-agent on GNOME, and the border around the
+// screens while someone else sees or controls the session.
 //
 // Serves fr.ameleo.DisplayAgent.Shell1 at /fr/ameleo/DisplayAgent/Shell on
 // the Shell's session bus connection (org.gnome.Shell). Only the agent's
@@ -10,7 +11,9 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const PATH = '/fr/ameleo/DisplayAgent/Shell';
 const IFACE = `
@@ -28,6 +31,9 @@ const IFACE = `
       <arg type="ay" direction="in" name="data"/>
     </method>
     <method name="Clear"/>
+    <method name="SetBorder">
+      <arg type="u" direction="in" name="color"/>
+    </method>
     <signal name="OwnerChanged">
       <arg type="as" name="mimes"/>
       <arg type="b" name="ours"/>
@@ -43,6 +49,8 @@ const AGENT_PATHS = [
 
 const CLIPBOARD = Meta.SelectionType.SELECTION_CLIPBOARD;
 const MAX_READ = 256 * 1024 * 1024;
+// The width of the border, in logical pixels.
+const BORDER = 3;
 
 function callerExecutable(sender) {
     return new Promise((resolve, reject) => {
@@ -76,6 +84,10 @@ export default class AmeleoDisplayAgentExtension extends Extension {
                 this._dbus?.emit_signal('OwnerChanged',
                     new GLib.Variant('(asb)', [mimes, ours]));
             });
+        this._border = 0;
+        this._edges = [];
+        this._monitorsChangedId = Main.layoutManager.connect('monitors-changed',
+            () => this._drawBorder());
         this._dbus = Gio.DBusExportedObject.wrapJSObject(IFACE, this);
         this._dbus.export(Gio.DBus.session, PATH);
     }
@@ -88,6 +100,36 @@ export default class AmeleoDisplayAgentExtension extends Extension {
         this._ownerChangedId = 0;
         this._selection = null;
         this._ours = null;
+        if (this._monitorsChangedId)
+            Main.layoutManager.disconnect(this._monitorsChangedId);
+        this._monitorsChangedId = 0;
+        this._border = 0;
+        this._drawBorder();
+    }
+
+    // The border of color this._border (0xAARRGGBB) around every monitor,
+    // above everything and letting the clicks through; none for 0.
+    _drawBorder() {
+        for (const edge of this._edges)
+            edge.destroy();
+        this._edges = [];
+        if (!this._border)
+            return;
+        const c = this._border;
+        const style = `background-color: rgba(${(c >> 16) & 0xff}, ${(c >> 8) & 0xff}, ${c & 0xff}, 1);`;
+        for (const m of Main.layoutManager.monitors) {
+            const rects = [
+                [m.x, m.y, m.width, BORDER],
+                [m.x, m.y + m.height - BORDER, m.width, BORDER],
+                [m.x, m.y, BORDER, m.height],
+                [m.x + m.width - BORDER, m.y, BORDER, m.height],
+            ];
+            for (const [x, y, width, height] of rects) {
+                const edge = new St.Widget({style, reactive: false, x, y, width, height});
+                Main.layoutManager.uiGroup.add_child(edge);
+                this._edges.push(edge);
+            }
+        }
     }
 
     // Runs `fn` if the caller is the agent, answers its error otherwise.
@@ -136,6 +178,14 @@ export default class AmeleoDisplayAgentExtension extends Extension {
             const source = Meta.SelectionSourceMemory.new(mime, new GLib.Bytes(data));
             this._ours = source;
             this._selection.set_owner(CLIPBOARD, source);
+            invocation.return_value(null);
+        });
+    }
+
+    SetBorderAsync([color], invocation) {
+        this._guarded(invocation, () => {
+            this._border = color;
+            this._drawBorder();
             invocation.return_value(null);
         });
     }
