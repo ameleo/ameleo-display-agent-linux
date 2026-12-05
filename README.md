@@ -6,6 +6,10 @@ and one versioned D-Bus interface per feature, as defined by
 [ameleo-display-protocol](https://github.com/ameleo/ameleo-display-protocol). The Windows
 agent is [ameleo-display-agent-win](https://github.com/ameleo/ameleo-display-agent-win).
 
+It provides the absolute mouse, the clipboard (text, images and files), the file transfer to
+Downloads, the client cameras, drives and printers, the display effects, and the signed-in user's
+consent before someone views or controls the session.
+
 ## QEMU setup
 
 ```
