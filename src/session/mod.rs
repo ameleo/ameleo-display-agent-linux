@@ -542,8 +542,7 @@ impl CameraIface {
 #[zbus::proxy(
     interface = "org.freedesktop.FileManager1",
     default_service = "org.freedesktop.FileManager1",
-    default_path = "/org/freedesktop/FileManager1",
-    gen_blocking = false
+    default_path = "/org/freedesktop/FileManager1"
 )]
 trait FileManager {
     fn show_items(&self, uris: Vec<String>, startup_id: &str) -> zbus::Result<()>;
@@ -672,13 +671,14 @@ pub async fn run() -> Result<()> {
     start_drives(&state, drives::default_root(), places::default_file()).await;
 
     let stream = connect_daemon().await;
-    let conn = zbus::connection::Builder::unix_stream(stream)
-        .p2p()
-        .serve_at(SESSION_PATH, SessionIface(state.clone()))?
-        .serve_at(SESSION_PATH, CameraIface(state.clone()))?
-        .serve_at(SESSION_PATH, DriveIface(state.clone()))?
-        .build()
-        .await?;
+    let conn =
+        zbus::connection::Builder::unix_stream(stream.into_std().expect("a connected socket"))
+            .p2p()
+            .serve_at(SESSION_PATH, SessionIface(state.clone()))
+            .serve_at(SESSION_PATH, CameraIface(state.clone()))
+            .serve_at(SESSION_PATH, DriveIface(state.clone()))
+            .build()
+            .await?;
     let daemon = DaemonProxy::builder(&conn)
         .cache_properties(CacheProperties::No)
         .build()
@@ -797,15 +797,14 @@ pub async fn test_agent(
     let state = Arc::new(State::new(Clip::None, guest));
     let drives = std::env::temp_dir().join(format!("ada-drives-{}", std::process::id()));
     start_drives(&state, Some(drives), None).await;
-    let conn = zbus::connection::Builder::unix_stream(stream)
-        .p2p()
-        .serve_at(SESSION_PATH, SessionIface(state.clone()))
-        .unwrap()
-        .serve_at(SESSION_PATH, DriveIface(state.clone()))
-        .unwrap()
-        .build()
-        .await
-        .unwrap();
+    let conn =
+        zbus::connection::Builder::unix_stream(stream.into_std().expect("a connected socket"))
+            .p2p()
+            .serve_at(SESSION_PATH, SessionIface(state.clone()))
+            .serve_at(SESSION_PATH, DriveIface(state.clone()))
+            .build()
+            .await
+            .unwrap();
     let daemon = DaemonProxy::builder(&conn)
         .cache_properties(CacheProperties::No)
         .build()

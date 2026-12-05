@@ -262,8 +262,7 @@ fn restore_wallpaper_script(saved: &str) -> Result<String, String> {
 #[zbus::proxy(
     interface = "org.kde.PlasmaShell",
     default_service = "org.kde.plasmashell",
-    default_path = "/PlasmaShell",
-    gen_blocking = false
+    default_path = "/PlasmaShell"
 )]
 trait PlasmaShell {
     fn evaluate_script(&self, script: &str) -> zbus::Result<String>;

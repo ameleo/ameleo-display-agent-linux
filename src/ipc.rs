@@ -48,8 +48,7 @@ pub type Head = (u32, i32, i32, u32, u32, u32, u32);
 #[zbus::proxy(
     interface = "fr.ameleo.DisplayAgent.Session1",
     default_service = "fr.ameleo.DisplayAgent.Session",
-    default_path = "/fr/ameleo/DisplayAgent/Session",
-    gen_blocking = false
+    default_path = "/fr/ameleo/DisplayAgent/Session"
 )]
 pub trait Session {
     /// The host owns the clipboard, with `mimes`.
@@ -99,8 +98,7 @@ pub trait Session {
 #[zbus::proxy(
     interface = "fr.ameleo.DisplayAgent.Print1",
     default_service = "fr.ameleo.DisplayAgent.Daemon",
-    default_path = "/fr/ameleo/DisplayAgent/Print",
-    gen_blocking = false
+    default_path = "/fr/ameleo/DisplayAgent/Print"
 )]
 pub trait Print {
     /// `document`: the job as an XPS document, without ticket; `options`:
@@ -111,15 +109,14 @@ pub trait Print {
         title: &str,
         user: &str,
         options: &str,
-        document: zbus::zvariant::Fd<'_>,
+        document: zbus::Fd<'_>,
     ) -> zbus::Result<()>;
 }
 
 #[zbus::proxy(
     interface = "fr.ameleo.DisplayAgent.Daemon1",
     default_service = "fr.ameleo.DisplayAgent.Daemon",
-    default_path = "/fr/ameleo/DisplayAgent/Daemon",
-    gen_blocking = false
+    default_path = "/fr/ameleo/DisplayAgent/Daemon"
 )]
 pub trait Daemon {
     /// The monitors of the session, see [`Head`].
@@ -168,8 +165,7 @@ pub trait Daemon {
 #[zbus::proxy(
     interface = "fr.ameleo.DisplayAgent.Camera1",
     default_service = "fr.ameleo.DisplayAgent.Session",
-    default_path = "/fr/ameleo/DisplayAgent/Session",
-    gen_blocking = false
+    default_path = "/fr/ameleo/DisplayAgent/Session"
 )]
 pub trait SessionCamera {
     /// `formats`: `(width, height, fps numerator, fps denominator)`.
@@ -205,8 +201,7 @@ pub trait SessionCamera {
 #[zbus::proxy(
     interface = "fr.ameleo.DisplayAgent.Drive1",
     default_service = "fr.ameleo.DisplayAgent.Session",
-    default_path = "/fr/ameleo/DisplayAgent/Session",
-    gen_blocking = false
+    default_path = "/fr/ameleo/DisplayAgent/Session"
 )]
 pub trait SessionDrive {
     /// Mounts client drive `id`; returns its mount point.
@@ -223,8 +218,7 @@ pub trait SessionDrive {
 #[zbus::proxy(
     interface = "fr.ameleo.DisplayAgent.HostDrive1",
     default_service = "fr.ameleo.DisplayAgent.Daemon",
-    default_path = "/fr/ameleo/DisplayAgent/Daemon",
-    gen_blocking = false
+    default_path = "/fr/ameleo/DisplayAgent/Daemon"
 )]
 pub trait HostDrive {
     #[allow(clippy::too_many_arguments)]

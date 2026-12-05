@@ -115,8 +115,8 @@ pub(super) async fn serve(
         drive: OnceLock::new(),
         layout: Mutex::new(Vec::new()),
     });
-    let conn = zbus::connection::Builder::unix_stream(stream)
-        .server(zbus::Guid::generate())?
+    let conn = zbus::connection::Builder::unix_stream(stream.into_std()?)
+        .server(zbus::Guid::generate())
         .p2p()
         .serve_at(
             DAEMON_PATH,
@@ -124,14 +124,14 @@ pub(super) async fn serve(
                 shared: shared.clone(),
                 agent: agent.clone(),
             },
-        )?
+        )
         .serve_at(
             DAEMON_PATH,
             HostDriveIface {
                 shared: shared.clone(),
                 agent: agent.clone(),
             },
-        )?
+        )
         .build()
         .await?;
     let _ = agent.conn.set(conn.clone());

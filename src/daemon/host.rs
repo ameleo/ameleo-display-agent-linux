@@ -36,7 +36,9 @@ fn no_agent() -> Error {
 
 pub struct AgentIface(pub Arc<Shared>);
 
-#[zbus::interface(name = "fr.ameleo.Agent1")]
+/// `spawn = false`: one call at a time, so that a `Reset` is done before any
+/// call that comes after it.
+#[zbus::interface(name = "fr.ameleo.Agent1", spawn = false)]
 impl AgentIface {
     #[zbus(property)]
     fn version(&self) -> String {
@@ -65,9 +67,9 @@ impl AgentIface {
         self.0.locked.load(Ordering::Relaxed)
     }
 
-    fn reset(&self) {
+    async fn reset(&self) {
         tracing::info!("remote client reset");
-        self.0.reset_client();
+        self.0.reset_client().await;
     }
 }
 

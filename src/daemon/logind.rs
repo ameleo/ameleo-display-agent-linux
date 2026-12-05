@@ -6,13 +6,12 @@
 use std::time::Duration;
 
 use zbus::Connection;
-use zbus::zvariant::OwnedObjectPath;
+use zbus::OwnedObjectPath;
 
 #[zbus::proxy(
     interface = "org.freedesktop.login1.Manager",
     default_service = "org.freedesktop.login1",
-    default_path = "/org/freedesktop/login1",
-    gen_blocking = false
+    default_path = "/org/freedesktop/login1"
 )]
 trait Manager {
     fn lock_session(&self, session_id: &str) -> zbus::Result<()>;
@@ -21,8 +20,7 @@ trait Manager {
 #[zbus::proxy(
     interface = "org.freedesktop.login1.Seat",
     default_service = "org.freedesktop.login1",
-    default_path = "/org/freedesktop/login1/seat/seat0",
-    gen_blocking = false
+    default_path = "/org/freedesktop/login1/seat/seat0"
 )]
 trait Seat {
     #[zbus(property)]
@@ -31,8 +29,7 @@ trait Seat {
 
 #[zbus::proxy(
     interface = "org.freedesktop.login1.Session",
-    default_service = "org.freedesktop.login1",
-    gen_blocking = false
+    default_service = "org.freedesktop.login1"
 )]
 trait Session {
     #[zbus(property)]
@@ -52,6 +49,8 @@ pub struct Active {
     /// Locked, on the greeter, or no session at all: the user's data is
     /// not given out.
     pub locked: bool,
+    /// A user's own session (class `user`), not the greeter's.
+    pub user: bool,
 }
 
 pub struct Logind {
@@ -78,7 +77,7 @@ impl Logind {
             });
         }
         let session = SessionProxy::builder(&self.conn)
-            .path(path)?
+            .path(path)
             .cache_properties(zbus::proxy::CacheProperties::No)
             .build()
             .await?;
@@ -89,6 +88,7 @@ impl Logind {
             id,
             uid: Some(uid),
             locked: locked_hint || class == "greeter" || class == "lock-screen",
+            user: class == "user",
         })
     }
 

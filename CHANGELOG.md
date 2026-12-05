@@ -3,6 +3,15 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/ameleo-display-agent-linux/releases).
 
+## Unreleased
+
+- **Protocol 0.4.0:** the agent moves to zbus 6 and ameleo-display-protocol 0.4.0, as the
+  Windows agent did.
+- **Client gone:** `Agent1.Reset` now returns only once the session agents dropped the host
+  session's state, and it locks the user's session even if it already seemed locked, so that a
+  stale state never leaves the session open behind a client that went away. `Agent1` calls are
+  handled one at a time, so no call overtakes a reset.
+
 ## 0.1.0 — 2026-11-15
 
 The first release: a Linux guest agent for QEMU `-display dbus`, written in Rust, which replaces

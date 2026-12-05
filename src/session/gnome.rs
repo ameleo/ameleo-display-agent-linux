@@ -17,8 +17,7 @@ use super::wayland::Event;
 #[zbus::proxy(
     interface = "fr.ameleo.DisplayAgent.Shell1",
     default_service = "org.gnome.Shell",
-    default_path = "/fr/ameleo/DisplayAgent/Shell",
-    gen_blocking = false
+    default_path = "/fr/ameleo/DisplayAgent/Shell"
 )]
 pub trait Shell {
     /// The types of the current selection.

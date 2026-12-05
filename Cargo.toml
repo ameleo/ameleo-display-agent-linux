@@ -12,8 +12,8 @@ path = "src/main.rs"
 
 [dependencies]
 # The D-Bus contract, imported as `proto`.
-proto = { package = "ameleo-display-protocol", git = "https://github.com/ameleo/ameleo-display-protocol", tag = "v0.1.0" }
-zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
+proto = { package = "ameleo-display-protocol", git = "https://github.com/ameleo/ameleo-display-protocol", tag = "v0.4.0" }
+zbus = { version = "6", default-features = false, features = ["tokio", "p2p", "proxy", "service"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-util", "net", "sync", "time", "signal", "fs", "process"] }
 anyhow = "1"
 tracing = "0.1"

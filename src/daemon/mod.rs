@@ -20,7 +20,8 @@ use std::time::Duration;
 use anyhow::Result;
 use proto::AGENT_PATH;
 use tokio::sync::mpsc;
-use zbus::{AuthMechanism, Connection};
+use zbus::Connection;
+use zbus::connection::AuthMechanism;
 
 use crate::channel::port::{Port, PortEvent};
 use crate::channel::transport;
@@ -33,6 +34,8 @@ use mouse::MouseHandle;
 
 /// Longest wait for one call to the host or to a session agent.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(55);
+/// Longest wait for a session agent to drop the host session's state.
+const RESET_TIMEOUT: Duration = Duration::from_secs(5);
 
 const STATE_DIR: &str = "/var/lib/ameleo-display-agent";
 
@@ -214,7 +217,15 @@ impl Shared {
 
     /// Per host session state goes away with the D-Bus session or the
     /// client.
-    pub fn reset(&self) {
+    /// Drops the host session's state at once; the session agents drop
+    /// theirs in the background (see [`Self::reset_agents`]).
+    pub fn reset(self: &Arc<Self>) {
+        self.clear();
+        let this = self.clone();
+        tokio::spawn(async move { this.reset_agents().await });
+    }
+
+    fn clear(&self) {
         *self.host_grab.lock().unwrap() = None;
         self.transfers.lock().unwrap().clear();
         // The agents remove theirs with the reset.
@@ -223,30 +234,43 @@ impl Shared {
         self.printers.orphan_all();
         self.max_clipboard.store(-1, Ordering::Relaxed);
         self.mouse.send(mouse::Cmd::ReleaseAll);
-        for agent in self.agents.lock().unwrap().iter() {
-            let agent = agent.clone();
-            tokio::spawn(async move {
-                if let Err(e) = agent.session().await.reset().await {
-                    tracing::debug!(agent = agent.id, "reset not delivered: {e}");
+    }
+
+    /// Tells every session agent to drop the host session's state, and
+    /// waits until they did (or did not answer within a few seconds).
+    async fn reset_agents(&self) {
+        let agents: Vec<Arc<Agent>> = self.agents.lock().unwrap().clone();
+        for agent in agents {
+            let res =
+                tokio::time::timeout(RESET_TIMEOUT, async { agent.session().await.reset().await })
+                    .await;
+            match res {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::debug!(agent = agent.id, "reset not delivered: {e}"),
+                Err(_) => {
+                    tracing::warn!(agent = agent.id, "the session agent did not reset in time")
                 }
-            });
+            }
         }
     }
 
-    /// The client went away: also lock the user's session.
-    pub fn reset_client(&self) {
-        self.reset();
+    /// `Agent1.Reset`: the client went away. Everything is dropped before
+    /// the call returns, so no later host call meets the old state, and the
+    /// user's session is locked.
+    pub async fn reset_client(&self) {
+        self.clear();
+        self.reset_agents().await;
+        // Locked again even if it seems locked: a stale state must not
+        // leave the session open behind the client that went away.
         let active = self.active.lock().unwrap().clone();
-        if active.locked || active.id.is_empty() {
+        if active.id.is_empty() || !active.user {
             return;
         }
         if let Some(logind) = self.logind.clone() {
-            tokio::spawn(async move {
-                match logind.lock(&active.id).await {
-                    Ok(()) => tracing::info!(session = active.id, "session locked"),
-                    Err(e) => tracing::warn!("cannot lock session {}: {e}", active.id),
-                }
-            });
+            match logind.lock(&active.id).await {
+                Ok(()) => tracing::info!(session = active.id, "session locked"),
+                Err(e) => tracing::warn!("cannot lock session {}: {e}", active.id),
+            }
         }
     }
 
@@ -617,18 +641,18 @@ pub async fn run() -> Result<()> {
 
 async fn build(split: transport::Split, shared: Arc<Shared>) -> zbus::Result<Connection> {
     zbus::connection::Builder::socket(split)
-        .server(zbus::Guid::generate())?
+        .server(zbus::Guid::generate())
         .p2p()
         .auth_mechanism(AuthMechanism::Anonymous)
-        .serve_at(AGENT_PATH, AgentIface(shared.clone()))?
-        .serve_at(AGENT_PATH, MouseIface(shared.clone()))?
-        .serve_at(AGENT_PATH, ClipboardIface(shared.clone()))?
-        .serve_at(AGENT_PATH, FileClipboardIface(shared.clone()))?
-        .serve_at(AGENT_PATH, CameraIface(shared.clone()))?
-        .serve_at(AGENT_PATH, DriveIface(shared.clone()))?
-        .serve_at(AGENT_PATH, PrinterIface(shared.clone()))?
-        .serve_at(AGENT_PATH, DisplayIface(shared.clone()))?
-        .serve_at(AGENT_PATH, FileTransferIface(shared))?
+        .serve_at(AGENT_PATH, AgentIface(shared.clone()))
+        .serve_at(AGENT_PATH, MouseIface(shared.clone()))
+        .serve_at(AGENT_PATH, ClipboardIface(shared.clone()))
+        .serve_at(AGENT_PATH, FileClipboardIface(shared.clone()))
+        .serve_at(AGENT_PATH, CameraIface(shared.clone()))
+        .serve_at(AGENT_PATH, DriveIface(shared.clone()))
+        .serve_at(AGENT_PATH, PrinterIface(shared.clone()))
+        .serve_at(AGENT_PATH, DisplayIface(shared.clone()))
+        .serve_at(AGENT_PATH, FileTransferIface(shared))
         .build()
         .await
 }
@@ -953,12 +977,10 @@ mod tests {
             .p2p()
             .auth_mechanism(AuthMechanism::Anonymous)
             .serve_at(proto::HOST_PATH, FakeHost("hello from the host".into()))
-            .unwrap()
             .serve_at(
                 proto::HOST_PATH,
                 FakeHostFiles("hello from the host".into()),
             )
-            .unwrap()
             .serve_at(
                 proto::HOST_PATH,
                 FakeDrive {
@@ -967,9 +989,7 @@ mod tests {
                     ..Default::default()
                 },
             )
-            .unwrap()
             .serve_at(proto::HOST_PATH, FakePrinters::default())
-            .unwrap()
             .build()
             .await
             .unwrap();
@@ -1028,6 +1048,7 @@ mod tests {
             id: "1".into(),
             uid: Some(uid),
             locked: false,
+            user: true,
         };
         shared.locked.store(false, Ordering::Relaxed);
         let (a, b) = tokio::net::UnixStream::pair().unwrap();
@@ -1113,6 +1134,7 @@ mod tests {
             id: "1".into(),
             uid: Some(rustix::process::getuid().as_raw()),
             locked: false,
+            user: true,
         };
         shared.locked.store(false, Ordering::Relaxed);
         let sock = std::env::temp_dir().join(format!("ada-live-{}.sock", std::process::id()));
@@ -1349,6 +1371,7 @@ mod tests {
             id: "1".into(),
             uid: Some(rustix::process::getuid().as_raw()),
             locked: false,
+            user: true,
         };
         let (a, b) = tokio::net::UnixStream::pair().unwrap();
         tokio::spawn(agents::serve(shared.clone(), 1, a));

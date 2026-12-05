@@ -444,15 +444,18 @@ pub fn listen(shared: Arc<Shared>, path: &std::path::Path) -> std::io::Result<()
             }
             let shared = shared.clone();
             tokio::spawn(async move {
+                let stream = match stream.into_std() {
+                    Ok(s) => s,
+                    Err(e) => return tracing::warn!("print socket: {e}"),
+                };
                 let conn = zbus::connection::Builder::unix_stream(stream)
                     .server(zbus::Guid::generate())
-                    .map(|b| b.p2p())
-                    .and_then(|b| b.serve_at(crate::ipc::PRINT_PATH, PrintIface(shared)));
+                    .p2p()
+                    .serve_at(crate::ipc::PRINT_PATH, PrintIface(shared))
+                    .build()
+                    .await;
                 match conn {
-                    Ok(b) => match b.build().await {
-                        Ok(conn) => conn.closed().await,
-                        Err(e) => tracing::warn!("print socket: {e}"),
-                    },
+                    Ok(conn) => conn.closed().await,
                     Err(e) => tracing::warn!("print socket: {e}"),
                 }
             });
@@ -488,7 +491,7 @@ impl PrintIface {
         title: &str,
         user: &str,
         options: &str,
-        document: zbus::zvariant::OwnedFd,
+        document: zbus::OwnedFd,
     ) -> Result<()> {
         let (printer_id, caps) = self
             .0

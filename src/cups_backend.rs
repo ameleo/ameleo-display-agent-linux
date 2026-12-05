@@ -112,11 +112,12 @@ async fn print(args: &[String]) -> Result<(), String> {
     let stream = tokio::net::UnixStream::connect(crate::ipc::print_socket())
         .await
         .map_err(|e| format!("the agent's daemon is not running: {e}"))?;
-    let conn = zbus::connection::Builder::unix_stream(stream)
-        .p2p()
-        .build()
-        .await
-        .map_err(|e| e.to_string())?;
+    let conn =
+        zbus::connection::Builder::unix_stream(stream.into_std().map_err(|e| e.to_string())?)
+            .p2p()
+            .build()
+            .await
+            .map_err(|e| e.to_string())?;
     let proxy = crate::ipc::PrintProxy::builder(&conn)
         .cache_properties(CacheProperties::No)
         .build()
